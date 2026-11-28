@@ -13,6 +13,16 @@
 - added `unwrap`, `iswrapper`, `ismethod`, `set`, and the portable `len`, `pairs`, `ipairs`
   (also as methods); the standard `insert`, `remove`, `concat`, `sort`, `unpack` (and `move`)
   work as methods on wrappers
+- **breaking:** `table{...}`, `table(t)`, `new`, `of`, `init`, `zeros`, `ones` and `ofChars` return
+  wrappers; `table(t)` / `table.new(t)` no longer set a metatable on `t`. Fixes the known issue
+  where `t.sum`, `t.info`, `counts["sort"]` or `valueSet(...)["map"]` returned library functions
+- **breaking:** the result kind follows the arguments: functions return a wrapper when one of
+  their table arguments is a wrapper and a plain table otherwise (`table.map({1, 2}, f)` is
+  plain, `w:map(f)` chains); single values and elements are never wrapped. Operators work on
+  wrappers (a plain table is accepted on the other side) and return wrappers
+- **breaking:** `init` copies a table init value into plain tables; `clone` and `purify` copy into
+  plain tables (a nested wrapper is copied as a wrapper of the copied data)
+- flat, deepflat, equal and tostring see through nested wrappers
 - on Lua 5.1 and LuaJIT wrappers are userdata (`#w` works; `pairs(w)`, `ipairs(w)` and `table.*`
   on a wrapper raise an error, use `w:pairs()`, `w:ipairs()`, `w:unwrap()`)
 

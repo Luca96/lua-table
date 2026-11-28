@@ -80,14 +80,21 @@ describe("operator overloads", function()
       assert.is_true(T { 1, 2 } ~= T { 1, 2, 3 })
    end)
 
-   it("operators return enhanced tables", function()
-      assert.is_true(h.is_enhanced(T { 1 } + T { 2 }))
-      assert.is_true(h.is_enhanced(T { 1 } .. T { 2 }))
+   it("operators return wrappers", function()
+      assert.is_true(h.is_wrapper(T { 1 } + T { 2 }))
+      assert.is_true(h.is_wrapper(T { 1 } - T { 2 }))
+      assert.is_true(h.is_wrapper(T { 1 } * T { 2 }))
+      assert.is_true(h.is_wrapper(T { 1 } .. T { 2 }))
+   end)
+
+   it("accept a plain table on either side (wrapper on the other)", function()
+      assert.are.same({ 1, 2 }, plain(T { 1 } + { 2 }))
+      assert.are.same({ 1, 2 }, plain({ 1 } .. T { 2 }))
    end)
 end)
 
 describe("table.tostring", function()
-   it("is used by tostring() on enhanced tables", function()
+   it("is used by tostring() on wrappers", function()
       local s = tostring(T { 1 })
       assert.matches("^table %[", s)
       assert.matches("k: 1, v: 1", s, 1, true)
@@ -111,12 +118,21 @@ describe("table.tostring", function()
    end)
 
    it("renders a reference back to an ancestor as <cycle>", function()
-      local t = T { 1 }
+      local t = { 1 }
       t.me = t
       local s
-      assert.has_no.errors(function() s = tostring(t) end)
+      assert.has_no.errors(function() s = tostring(T(t)) end)
       assert.matches("k: me, v: <cycle>", s, 1, true)
       assert.matches("k: 1, v: 1", s, 1, true)
+   end)
+
+   it("renders nested wrappers as their data, and a wrapper of an ancestor as <cycle>", function()
+      local w = T { 1 }
+      w:set("inner", T { 2 })
+      w:set("me", w)
+      local s = tostring(w)
+      assert.matches("k: 1, v: 2", s, 1, true)
+      assert.matches("k: me, v: <cycle>", s, 1, true)
    end)
 
    it("renders a shared (non-cyclic) table in full each time", function()

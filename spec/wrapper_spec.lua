@@ -260,6 +260,129 @@ describe("wrapper core", function()
       end
    end)
 
+   describe("library functions on wrappers", function()
+      local is_wrapper, is_plain, plain = h.is_wrapper, h.is_plain, h.plain
+
+      it("chain: table-returning methods return wrappers", function()
+         local w = T.wrap({ 1, 2, 3, 4 })
+         local r = w:accept(T.even):map(T.sqr)
+         assert.is_true(is_wrapper(r))
+         assert.are.same({ 4, 16 }, plain(r))
+         assert.are.equal(20, r:reduce(0, T.sum))
+      end)
+
+      it("plain input gives plain output", function()
+         for _, r in ipairs {
+            T.map({ 1 }, T.double), T.slice({ 1 }), T.flat({ { 1 } }), T.purify({ 1 }),
+            T.clone({ 1 }), T.keySet({ 1 }), T.merge({ 1 }, { 2 }), T.intersect({ 1 }, { 1 }),
+         } do
+            assert.is_true(is_plain(r))
+         end
+      end)
+
+      it("a wrapper on either side of a binary function gives a wrapper", function()
+         local w = T.wrap({ 1, 2 })
+         assert.is_true(is_wrapper(T.merge({ 0 }, w)))
+         assert.is_true(is_wrapper(T.negation(w, { 2 })))
+         assert.is_true(is_wrapper(T.intersect({ 2 }, w)))
+         assert.are.same({ 0, 1, 2 }, plain(T.merge({ 0 }, w)))
+      end)
+
+      it("single values come back raw", function()
+         local w = T.wrap({ 3, 1, 2, x = 9 })
+         assert.are.equal(3, w:max())
+         assert.are.equal(1, w:min())
+         assert.are.equal(2, w:avg())
+         assert.are.equal(2, w:find(1))
+         assert.is_true(w:has(2))
+         assert.is_true(w:all(T.positive))
+         assert.is_false(w:any(T.negative))
+         assert.is_true(w:equal({ 3, 1, 2 }))
+         assert.are.equal(3, w:first())
+         assert.are.equal(2, w:last())
+         assert.is_false(w:empty())
+         assert.are.equal(9, w:get("x"))
+         assert.is_true(w:haskey("x"))
+         assert.is_false(w:haskey("map"))
+         assert.are.equal(3, w:at(1))
+      end)
+
+      it("elements are never wrapped", function()
+         local inner = { 1 }
+         local w = T.wrap({ inner })
+         assert.is_true(rawequal(inner, w:first()))
+         assert.is_true(rawequal(inner, w[1]))
+         assert.is_true(rawequal(inner, w:pop()))
+      end)
+
+      it("in-place methods change the data and return the same wrapper", function()
+         local t = { 1, 2, 3 }
+         local w = T.wrap(t)
+         assert.is_true(rawequal(w, w:reverse()))
+         assert.are.same({ 3, 2, 1 }, t)
+         assert.is_true(rawequal(w, w:append(4)))
+         assert.is_true(rawequal(w, w:push(0)))
+         assert.are.same({ 0, 3, 2, 1, 4 }, t)
+         assert.is_true(rawequal(w, w:shuffle()))
+         assert.is_true(rawequal(w, w:eachi(function() end)))
+         assert.is_true(rawequal(w, w:each(function() end)))
+         assert.is_true(rawequal(w, w:clear()))
+         assert.are.same({}, t)
+      end)
+
+      it("iterators walk the data", function()
+         local w = T.wrap({ "a", "b", "c" })
+         assert.are.same({ "a", "b", "c" }, h.collect1(w:iter()))
+         assert.are.same({ "c", "b", "a" }, h.collect1(w:inverse()))
+         assert.are.same({ { 1, "a" }, { 2, "b" }, { 3, "c" } }, h.collect(w:range()))
+         assert.are.same({ { "a", "b" }, { "c" } }, h.collect(w:group(2)))
+         assert.are.same({ { "a", "b" }, { "b", "c" } }, h.collect(w:slide(2)))
+         assert.are.same({ 1, 2, 3 }, h.sorted(h.collect1(w:keys())))
+         assert.are.same({ "a", "b", "c" }, h.sorted(h.collect1(w:values())))
+      end)
+
+      it("shift methods return raw values", function()
+         local w = T.wrap({ 1, 2, 3, 4 })
+         assert.are.same({ 1 }, { w:lshift(1) })
+         assert.are.same({ 4 }, { w:rshift(1) })
+         assert.are.same({ 2 }, { w:shift(-1) })
+      end)
+
+      it("recursive functions see through nested wrappers", function()
+         local nested = { 1, T.wrap({ 2, T.wrap({ 3 }) }) }
+         assert.are.same({ 1, 2, 3 }, plain(T.flat(nested)))
+         assert.are.same({ 1, 2, 3 }, plain(T.deepflat(nested)))
+         assert.is_true(T.equal(nested, { 1, 2, 3 }))
+         assert.is_true(T.equal(T.wrap({ 1 }), { 1 }))
+         assert.are.same({ 1, { 2, { 3 } } }, plain(T.purify(nested)))
+      end)
+
+      it("argument errors on methods point at the caller", function()
+         local line
+         local ok, err = pcall(function() line = here(); T.wrap({}):map(nil) end)
+         assert.is_false(ok)
+         assert.matches("wrapper_spec%.lua:" .. line .. ":", err)
+         assert.matches("table%.map%(%)", err)
+      end)
+
+      it("init copies a wrapper init value as plain data", function()
+         local t = T.init(2, T.wrap({ 0 }))
+         assert.is_true(is_plain(t[1]))
+         assert.are.same({ { 0 }, { 0 } }, plain(t))
+      end)
+
+      it("word counting works for words that are library names (known issue fixed)", function()
+         local counts = {}
+         for word in ("to sort or not to sort"):gmatch("%a+") do
+            counts[word] = (counts[word] or 0) + 1
+         end
+         local w = T.wrap(counts)
+         assert.are.equal(2, w:get("sort"))
+         assert.are.equal(2, w:get("to"))
+         assert.are.equal(10, w:get("max", 10))   -- `x or default` style still works
+      end)
+   end)
+
    describe("standard table functions as methods", function()
       it("insert / remove / concat / sort / unpack act on the data", function()
          local t = { 3, 1, 2 }

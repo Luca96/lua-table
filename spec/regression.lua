@@ -161,8 +161,10 @@ check("table(\"a\", \"b\")",                table("a", "b"), { "a", "b" })
 
 local plain = { 7, 8 }
 local wrapped = table.new(plain)
-check("table.new(t) wraps t in place",      rawequal(wrapped, plain), true)
-check("...and t gains methods",             plain:last(), 8)
+check("table.new(t) wraps t (no copy)",     { table.iswrapper(wrapped), rawequal(table.unwrap(wrapped), plain) }, { true, true })
+check("...the wrapper has the methods",     wrapped:last(), 8)
+check("...t itself stays plain",            getmetatable(plain), nil)
+check("table { 4, 5 } is a wrapper",        table.iswrapper(table { 4, 5 }), true)
 
 local box = { 7 }
 check("table.of(t) holds t as an element",  { #table.of(box), rawequal(table.of(box)[1], box) }, { 1, true })
@@ -396,6 +398,22 @@ local sorted_w = table.wrap({ 3, 1, 2 })
 sorted_w:insert(0)
 sorted_w:sort()
 check("w:insert / w:sort / w:concat",       sorted_w:concat(","), "0,1,2,3")
+-- results follow the input: plain in, plain out; a wrapper in, a wrapper out
+local evens = table.wrap({ 1, 2, 3, 4 }):accept(table.even)
+check("w:accept(...) returns a wrapper",    { table.iswrapper(evens), evens }, { true, { 2, 4 } })
+check("map(plain, f) returns a plain table", getmetatable(table.map({ 1 }, table.double)), nil)
+check("merge(plain, w) returns a wrapper",  table.iswrapper(table.merge({ 1 }, table.wrap({ 2 }))), true)
+check("w:max(), w:first() return raw values", { table.wrap({ 3, 9 }):max(), table.wrap({ { 1 } }):first() }, { 9, { 1 } })
+check("flat sees through nested wrappers",  table.flat({ 1, table.wrap({ 2, table.wrap({ 3 }) }) }), { 1, 2, 3 })
+
+-- known issue fixed: library functions never show up as data
+check("valueSet(plain) has no .map member", table.valueSet({ "apple" }).map, nil)
+check("w:valueSet():haskey(\"map\") is false", table.wrap({ "apple" }):valueSet():haskey("map"), false)
+local counts = {}
+for word in ("to sort or not to sort"):gmatch("%a+") do counts[word] = (counts[word] or 0) + 1 end
+check("word count with \"sort\" (plain counts)", table.wrap(counts):get("sort"), 2)
+check("w:get(\"max\", 10)  (x-or-default)",  table.wrap({}):get("max", 10), 10)
+
 local pairs_seen = {}
 for k, v in w:pairs() do pairs_seen[#pairs_seen + 1] = tostring(k) .. "=" .. tostring(v) end
 check("w:pairs() iterates the data",        sorted(pairs_seen), { "1=1", "2=2", "3=3", "4=4", "name=Ada" })
@@ -417,7 +435,7 @@ check("tostring renders key/value lines",   tostring(table { 1 }):find("k: 1, v:
 -----------------------------------------------------------------------------------------
 section("cyclic tables")
 -----------------------------------------------------------------------------------------
-local cyc = table { 1, 2 }
+local cyc = { 1, 2 }
 cyc[3] = cyc
 cyc.me = cyc
 
@@ -428,7 +446,10 @@ check("clone reproduces the cycle",         { rawequal(cyc_copy.me, cyc_copy), r
 local cyc_pure = table.purify(cyc)
 check("purify reproduces the cycle",        rawequal(cyc_pure.me, cyc_pure), true)
 check("equal(cyc, cyc, true) terminates",   table.equal(cyc, cyc, true), true)
-check("tostring marks it as <cycle>",       tostring(cyc):find("<cycle>", 1, true) ~= nil, true)
+check("tostring marks it as <cycle>",       table.tostring(cyc):find("<cycle>", 1, true) ~= nil, true)
+local wcyc = table { 1 }
+wcyc:set("me", wcyc)
+check("...also through a nested wrapper",   tostring(wcyc):find("k: me, v: <cycle>", 1, true) ~= nil, true)
 
 -----------------------------------------------------------------------------------------
 section("argument checks and warnings")
