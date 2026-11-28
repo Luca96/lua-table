@@ -419,6 +419,28 @@ for k, v in w:pairs() do pairs_seen[#pairs_seen + 1] = tostring(k) .. "=" .. tos
 check("w:pairs() iterates the data",        sorted(pairs_seen), { "1=1", "2=2", "3=3", "4=4", "name=Ada" })
 
 -----------------------------------------------------------------------------------------
+section("install() (on a saved copy of the global table)")
+-----------------------------------------------------------------------------------------
+do
+   local G = _G.table
+   local saved = {}
+   for k, v in pairs(G) do saved[k] = v end
+
+   G.flat = "taken"
+   print("        install() with table.flat already taken prints a warning:")
+   check("install() returns the module",       rawequal(table.install(), table), true)
+   check("...adds the library functions",      { G.map == table.map, G.wrap == table.wrap, rawget(G, "install") }, { true, true, nil })
+   check("...keeps existing names",            { G.flat, G.insert == saved.insert }, { "taken", true })
+   check("...makes table{...} a constructor",  table.iswrapper(G { 1 }), true)
+   check("a second install() changes nothing", { rawequal(table.install(), table), G.flat }, { true, "taken" })
+
+   for k in pairs(G) do if saved[k] == nil then G[k] = nil end end
+   for k, v in pairs(saved) do G[k] = v end
+   setmetatable(G, nil)
+   check("(global table restored)",            { rawget(G, "map"), getmetatable(G) }, { nil, nil })
+end
+
+-----------------------------------------------------------------------------------------
 section("operator overloads and printing")
 -----------------------------------------------------------------------------------------
 local a, b = table { 1, 2, 3 }, table { 2, 4, 5 }

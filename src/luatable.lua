@@ -1784,7 +1784,44 @@ for _, name in ipairs { "insert", "remove", "concat", "sort", "unpack", "move" }
    end
 end
 -----------------------------------------------------------------------------------------
-getmetatable(table).__call = function(_, ...) return table.new(...) end
+-- install: opt-in extension of Lua's global table
+-----------------------------------------------------------------------------------------
+local function call_new(_, ...)
+-- table{...} / table(...) as a constructor
+   return table.new(...)
+end
+
+function table.install()
+-- copies the library functions into Lua's global table and makes it callable like the
+-- module. A name the global table already has is never overwritten: it is skipped
+-- with a warning (and so is an existing metatable). Calling it again changes nothing.
+-- Returns the module.
+   for name, f in pairs(table) do
+      if name ~= "install" then
+         local current = rawget(std, name)
+
+         if current == nil then
+            std[name] = f
+         else
+            warn_if("install", format("skipped '%s': the global table already has it", name),
+               not rawequal(current, f))
+         end
+      end
+   end
+
+   local mt = getmetatable(std)
+
+   if mt == nil then
+      setmetatable(std, { __call = call_new })
+   else
+      warn_if("install", "the global table already has a metatable: table{...} is not installed",
+         not (type(mt) == "table" and mt.__call == call_new))
+   end
+
+   return table
+end
+-----------------------------------------------------------------------------------------
+getmetatable(table).__call = call_new
 
 return table
 -----------------------------------------------------------------------------------------

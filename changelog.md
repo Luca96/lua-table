@@ -4,6 +4,10 @@
 - **breaking:** `require "luatable"` returns its own module and no longer modifies Lua's global
   `table` (no functions added, no `__call` metatable). The module falls back to the standard
   library, so `local table = require "luatable"` still reaches `table.insert`, `table.concat`, ...
+- added `table.install()`: opt-in copy of the library functions into the global `table` (and
+  `table{...}` as a constructor). Names the global table already has are never overwritten:
+  each one is skipped with a warning, and so is an existing metatable; a second call changes
+  nothing
 - added wrappers: `table.wrap(t)` gives `t` the library's methods without touching `t` (no
   metatable, no copy). String keys on a wrapper are methods only (`w.map`, `w:map(f)`); every other
   key (numbers, booleans, tables) reads and writes the data. String-keyed data is read with
