@@ -27,6 +27,8 @@
 - **breaking:** `init` copies a table init value into plain tables; `clone` and `purify` copy into
   plain tables (a nested wrapper is copied as a wrapper of the copied data)
 - flat, deepflat, equal and tostring see through nested wrappers
+- README: examples rewritten for wrappers, new "Wrappers" and "Portability" sections; the
+  dot-access known issue and the "module instead of global extension" roadmap item are done
 - on Lua 5.1 and LuaJIT wrappers are userdata (`#w` works; `pairs(w)`, `ipairs(w)` and `table.*`
   on a wrapper raise an error, use `w:pairs()`, `w:ipairs()`, `w:unwrap()`)
 
