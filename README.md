@@ -144,4 +144,3 @@ This section tracks what is still open. Update it when an item is fixed or a new
   to tables, and `#w` is then `0`. Use `w:len()`.
 
 ### Roadmap
-- Upload the 0.8.0 rockspec to LuaRocks (tag `v0.8.0` first).
