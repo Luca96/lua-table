@@ -138,7 +138,7 @@ do   -- info() prints through a cached print, so read its version from the sourc
    local f = assert(io.open(here .. "../src/luatable.lua", "rb"))
    local version = f:read("*a"):match("function table%.info%(%).-version: ([%d.]+)")
    f:close()
-   check("info() reports version 0.8.0", version, "0.8.0")
+   check("info() reports version 0.9.0", version, "0.9.0")
    local spec = io.open(here .. "../rockspecs/luatable-" .. tostring(version) .. "-1.rockspec", "rb")
    check("  ...with a matching release rockspec", spec ~= nil, true)
    if spec then spec:close() end

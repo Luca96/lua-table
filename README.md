@@ -1,6 +1,6 @@
 <p align="center"><img src="logo/vertical.png" alt="lua-table" height="100px"></p>
 
-# Lua-Table 0.8.0
+# Lua-Table 0.9.0
 [![test](https://github.com/Luca96/lua-table/actions/workflows/test.yml/badge.svg)](https://github.com/Luca96/lua-table/actions/workflows/test.yml)
 
 Lua tables with superpowers :muscle:

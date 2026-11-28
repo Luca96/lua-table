@@ -15,7 +15,7 @@ describe("utility", function()
 
       it("reports a version that has a release rockspec", function()
          local version = read("src/luatable.lua"):match("function table%.info%(%).-version: ([%d.]+)")
-         assert.are.equal("0.8.0", version)
+         assert.are.equal("0.9.0", version)
          local rockspec = read("rockspecs/luatable-" .. version .. "-1.rockspec")
          assert.are.equal(version .. "-1", rockspec:match('version = "([^"]+)"'))
          assert.are.equal("v" .. version, rockspec:match('tag = "([^"]+)"'))
