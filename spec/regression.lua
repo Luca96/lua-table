@@ -24,6 +24,7 @@ local passed, failed = 0, 0
 -- compact, deterministic rendering: array part first, then other keys sorted by name.
 -- uses rawget/next so enhanced-table metamethods never interfere; cycles show as <cycle>
 local function show(v, seen)
+   if table.iswrapper and table.iswrapper(v) then return "wrap" .. show(table.unwrap(v), seen) end
    if type(v) == "string" then return ("%q"):format(v) end
    if type(v) ~= "table" then return tostring(v) end
 
@@ -55,6 +56,7 @@ end
 
 -- structural equality that ignores metatables (enhanced tables overload ==)
 local function same(a, b, seen)
+   if table.iswrapper then a, b = table.unwrap(a), table.unwrap(b) end
    if rawequal(a, b) then return true end
    if type(a) ~= "table" or type(b) ~= "table" then return a == b end
 
@@ -359,6 +361,44 @@ check("...leaving an empty table",          shifty, {})
 local clearable = table { 1, 2, x = 3 }
 check("clear() keeps hash keys",            clearable:clear(), { x = 3 })
 check("clear(true) removes everything",     clearable:clear(true), {})
+
+-----------------------------------------------------------------------------------------
+section("wrappers")
+-----------------------------------------------------------------------------------------
+local data = { 1, 2, 3 }
+local w = table.wrap(data)
+check("wrap(t) is a wrapper, t stays plain", { table.iswrapper(w), getmetatable(data) }, { true, nil })
+check("unwrap(w) is t (no copy)",           rawequal(table.unwrap(w), data), true)
+check("wrap(w) is w, unwrap(plain) is plain", { rawequal(table.wrap(w), w), rawequal(table.unwrap(data), data) }, { true, true })
+check("w[1], #w, w:len(), len(plain)",      { w[1], #w, w:len(), table.len(data) }, { 1, 3, 3, 3 })
+w[4] = 4
+check("w[4] = 4 writes into t",             data, { 1, 2, 3, 4 })
+check("w.map is the method",                rawequal(w.map, table.map), true)
+check("ismethod(\"map\"), ismethod(\"name\")", { table.ismethod("map"), table.ismethod("name") }, { true, false })
+check("w:set(\"name\", \"Ada\") stores data", { rawequal(w:set("name", "Ada"), w), data.name }, { true, "Ada" })
+local ok, msg = pcall(function() w.city = "London" end)
+check("w.city = ... raises (use :set)",     { ok, msg:find(":set(", 1, true) ~= nil, data.city }, { false, true, nil })
+
+print("        w.name prints a warning and reads nil:")
+check("w.name  (unknown key -> nil)",       w.name, nil)
+local person0 = table.wrap({ name = "Ada" })
+print("        so does an unknown key that is a library function name:")
+check("wrap{name=\"Ada\"}.info is nil  (known issue)", person0.info, nil)
+
+table.strict(true)
+local strict_line = debug.getinfo(1, "l").currentline + 1
+ok, msg = pcall(function() local _ = w.name end)
+table.strict(false)
+check("strict: w.name raises at the caller's line",
+      { ok, msg:find("regression%.lua:" .. strict_line .. ":") ~= nil }, { false, true })
+
+local sorted_w = table.wrap({ 3, 1, 2 })
+sorted_w:insert(0)
+sorted_w:sort()
+check("w:insert / w:sort / w:concat",       sorted_w:concat(","), "0,1,2,3")
+local pairs_seen = {}
+for k, v in w:pairs() do pairs_seen[#pairs_seen + 1] = tostring(k) .. "=" .. tostring(v) end
+check("w:pairs() iterates the data",        sorted(pairs_seen), { "1=1", "2=2", "3=3", "4=4", "name=Ada" })
 
 -----------------------------------------------------------------------------------------
 section("operator overloads and printing")

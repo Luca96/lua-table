@@ -4,6 +4,17 @@
 - **breaking:** `require "luatable"` returns its own module and no longer modifies Lua's global
   `table` (no functions added, no `__call` metatable). The module falls back to the standard
   library, so `local table = require "luatable"` still reaches `table.insert`, `table.concat`, ...
+- added wrappers: `table.wrap(t)` gives `t` the library's methods without touching `t` (no
+  metatable, no copy). String keys on a wrapper are methods only (`w.map`, `w:map(f)`); every other
+  key (numbers, booleans, tables) reads and writes the data. String-keyed data is read with
+  `w:get(k)` and written with `w:set(k, v)`; assigning `w.name = ...` raises an error
+- reading an unknown string key on a wrapper returns `nil` and prints a warning (once per call
+  site and key); `table.strict(true)` makes it an error at the caller's line
+- added `unwrap`, `iswrapper`, `ismethod`, `set`, and the portable `len`, `pairs`, `ipairs`
+  (also as methods); the standard `insert`, `remove`, `concat`, `sort`, `unpack` (and `move`)
+  work as methods on wrappers
+- on Lua 5.1 and LuaJIT wrappers are userdata (`#w` works; `pairs(w)`, `ipairs(w)` and `table.*`
+  on a wrapper raise an error, use `w:pairs()`, `w:ipairs()`, `w:unwrap()`)
 
 ## (0.8.0) 20/11/2026:
 - first stable LuaRocks release (only the scm rock was published before): `luarocks install luatable`

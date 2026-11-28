@@ -26,6 +26,10 @@ SOFTWARE.
 --]]
 -----------------------------------------------------------------------------------------
 local setmetatable = setmetatable
+local getmetatable = getmetatable
+local rawget = rawget
+local newproxy = newproxy            -- Lua 5.1 / LuaJIT only
+local getinfo = debug and debug.getinfo
 local unpack = table.unpack or unpack
 local sort   = table.sort
 local tostring = tostring
@@ -104,6 +108,184 @@ end
 -- __index, and requiring it never modifies the global table
 local std = table
 local table = setmetatable({}, { __index = std })
+-----------------------------------------------------------------------------------------
+-- wrappers
+-----------------------------------------------------------------------------------------
+-- A wrapper holds a plain table (its data) and gives it the library's methods and
+-- operators; the data itself never gets a metatable. Indexing a wrapper with a string
+-- key looks up a method (data with string keys is read with :get and written with :set);
+-- any other key (numbers, booleans, tables) reads or writes the data.
+--
+-- Two representations, picked by what the runtime supports:
+--  * a table { [DATA] = data } when `#` honours __len on tables (Lua 5.2+);
+--  * a newproxy userdata on Lua 5.1 / LuaJIT, where `#` ignores __len on tables but
+--    not on userdata (so #w works, and pairs/ipairs/table.* on it fail loudly);
+--  * a table again when newproxy is missing (#w is then 0: use w:len()).
+local methods = {}       -- name -> function, filled at the end of the file
+local strict = false     -- unknown string keys: warn (false) or raise an error (true)
+local warned = {}        -- unknown-key warnings already printed, by call site and key
+
+local DATA = {}          -- private key of the data in table wrappers
+local LEN_ON_TABLES = #setmetatable({}, { __len = function() return 1 end }) == 1
+local proxy = not LEN_ON_TABLES and newproxy and newproxy(true) or nil
+local W = proxy and getmetatable(proxy) or {}
+
+local new_wrapper, data_of
+
+if proxy then
+   local store = setmetatable({}, { __mode = "k" })
+
+   new_wrapper = function(t)
+      local w = newproxy(proxy)   -- shares W with the prototype
+      store[w] = t
+      return w
+   end
+
+   data_of = function(w) return store[w] end
+else
+   new_wrapper = function(t) return setmetatable({ [DATA] = t }, W) end
+   data_of = function(w) return rawget(w, DATA) end
+end
+
+local function is_wrapper(x)
+   return rawequal(getmetatable(x), W)
+end
+
+local function unwrap(x)
+-- returns the data and true for a wrapper, x and false for anything else
+   if is_wrapper(x) then
+      return data_of(x), true
+   end
+
+   return x, false
+end
+
+local function out(result, wrapped)
+-- a function returns a wrapper when (one of) its table arguments was a wrapper
+   if wrapped then
+      return new_wrapper(result)
+   end
+
+   return result
+end
+
+local function unknown_key(k)
+-- called from __index: level 1 = this, 2 = __index, 3 = the code that indexed
+   if strict then
+      error(format("%s wrapper.%s: no such method (read data keys with :get(%q))",
+         err, k, k), 3)
+   end
+
+   local where = "?"
+
+   if getinfo then
+      local info = getinfo(3, "Sl")
+
+      if info then
+         where = format("%s:%d", info.short_src, info.currentline or 0)
+      end
+   end
+
+   local id = where .. "\0" .. k
+
+   if not warned[id] then
+      warned[id] = true
+      print(format("%s %s %s: wrapper.%s: no such method (read data keys with :get(%q))",
+         term, warn, where, k, k))
+   end
+end
+
+W.__index = function(w, k)
+   if type(k) ~= "string" then
+      return data_of(w)[k]
+   end
+
+   local m = methods[k]
+
+   if m == nil then
+      unknown_key(k)
+   end
+
+   return m
+end
+
+W.__newindex = function(w, k, v)
+   if type(k) == "string" then
+      error(format("%s wrapper.%s: string keys are not assigned directly (use :set(%q, value))",
+         err, k, k), 2)
+   end
+
+   data_of(w)[k] = v
+end
+
+W.__len    = function(w) return #data_of(w) end
+W.__pairs  = function(w) return pairs(data_of(w)) end
+W.__ipairs = function(w) return ipairs(data_of(w)) end
+
+function table.wrap(t)
+-- returns a wrapper around t (no copy); a wrapper is returned as it is
+   if is_wrapper(t) then
+      return t
+   end
+
+   assert_table("wrap", t)
+
+   return new_wrapper(t)
+end
+
+function table.unwrap(x)
+-- returns the table inside a wrapper; anything else is returned as it is
+   return (unwrap(x))
+end
+
+function table.iswrapper(x)
+   return is_wrapper(x)
+end
+
+function table.ismethod(name)
+-- true when w[name] is a method of wrappers
+   return type(name) == "string" and methods[name] ~= nil
+end
+
+function table.strict(on)
+-- strict mode: reading an unknown string key on a wrapper raises an error instead of
+-- printing a warning. Returns the previous mode.
+   local previous = strict
+   strict = on and true or false
+
+   return previous
+end
+
+function table.len(t)
+-- length of a table or of a wrapper's data (portable #, also on Lua 5.1 / LuaJIT)
+   local t = unwrap(t)
+   assert_table("len", t)
+
+   return #t
+end
+
+function table.pairs(t)
+   local t = unwrap(t)
+   assert_table("pairs", t)
+
+   return pairs(t)
+end
+
+function table.ipairs(t)
+   local t = unwrap(t)
+   assert_table("ipairs", t)
+
+   return ipairs(t)
+end
+
+function table.set(t, key, value)
+-- stores value at key (any key type); returns t
+   local data = unwrap(t)
+   assert_table("set", data)
+   data[key] = value
+
+   return t
+end
 
 local function tostring_rec(t, tab, path)
 -- path holds the tables currently being rendered (t and its ancestors):
@@ -1506,6 +1688,32 @@ mt.__add = table.union
 mt.__sub = table.negation
 mt.__mul = table.intersect
 mt.__concat = table.merge
+-----------------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------------
+-- wrapper methods: the library functions that take the table as first argument (the
+-- same function objects, so argument errors still point at the caller) and the
+-- standard table functions, applied to the data
+-----------------------------------------------------------------------------------------
+for _, name in ipairs {
+   "tostring", "iter", "inverse", "range", "group", "slide", "eachi", "each", "keys",
+   "values", "map", "reduce", "accept", "reject", "flat", "deepflat", "flatmap", "purify",
+   "max", "min", "avg", "maximize", "minimize", "sample", "shuffle", "reverse", "slice",
+   "find", "clone", "merge", "unique", "keyList", "valueList", "valueSequence", "equal",
+   "all", "allPairs", "any", "anyPairs", "union", "negation", "intersect", "keySet",
+   "valueSet", "at", "get", "append", "push", "pop", "head", "last", "first", "clear",
+   "has", "haskey", "empty", "lshift", "rshift", "shift",
+   "unwrap", "len", "pairs", "ipairs", "set",
+} do
+   methods[name] = table[name]
+end
+
+for _, name in ipairs { "insert", "remove", "concat", "sort", "unpack", "move" } do
+   local f = name == "unpack" and unpack or std[name]
+
+   if f then
+      methods[name] = function(self, ...) return f(data_of(self), ...) end
+   end
+end
 -----------------------------------------------------------------------------------------
 getmetatable(table).__call = function(_, ...) return table.new(...) end
 

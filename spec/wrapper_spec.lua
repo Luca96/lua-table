@@ -1,0 +1,276 @@
+local T = require "luatable"
+local h = require "helpers"
+
+-- true when this runtime honours __len on tables (5.2+, LuaJIT built with 5.2 compat)
+local LEN_ON_TABLES = #setmetatable({}, { __len = function() return 1 end }) == 1
+
+-- line of the statement that calls here() (for error / warning positions)
+local function here()
+   return debug.getinfo(2, "l").currentline
+end
+
+describe("wrapper core", function()
+
+   describe("wrap / unwrap / iswrapper", function()
+      it("wrap returns a wrapper around the table, without copying it", function()
+         local t = { 1, 2, 3 }
+         local w = T.wrap(t)
+         assert.is_true(T.iswrapper(w))
+         assert.is_true(rawequal(T.unwrap(w), t))
+      end)
+
+      it("leaves the wrapped table without a metatable", function()
+         local t = { 1 }
+         T.wrap(t)
+         assert.is_nil(getmetatable(t))
+      end)
+
+      it("wrapping a wrapper returns it unchanged", function()
+         local w = T.wrap({})
+         assert.is_true(rawequal(T.wrap(w), w))
+      end)
+
+      it("unwrap returns anything that is not a wrapper as it is", function()
+         local t = {}
+         assert.is_true(rawequal(T.unwrap(t), t))
+         assert.are.equal(5, T.unwrap(5))
+         assert.is_nil(T.unwrap(nil))
+      end)
+
+      it("w:unwrap() returns the table", function()
+         local t = { 1 }
+         assert.is_true(rawequal(T.wrap(t):unwrap(), t))
+      end)
+
+      it("iswrapper is false for everything else", function()
+         assert.is_false(T.iswrapper({}))
+         assert.is_false(T.iswrapper(nil))
+         assert.is_false(T.iswrapper("x"))
+         assert.is_false(T.iswrapper(5))
+      end)
+
+      it("wrap rejects a non-table", function()
+         assert.error_matches(function() T.wrap(nil) end, "table%.wrap%(%)")
+         assert.error_matches(function() T.wrap("x") end, "table%.wrap%(%)")
+      end)
+   end)
+
+   describe("non-string keys go to the data", function()
+      it("reads integer keys", function()
+         local w = T.wrap({ "a", "b" })
+         assert.are.equal("a", w[1])
+         assert.are.equal("b", w[2])
+         assert.is_nil(w[3])
+      end)
+
+      it("writes integer keys into the table", function()
+         local t = { 1 }
+         local w = T.wrap(t)
+         w[2] = 20
+         assert.are.same({ 1, 20 }, t)
+      end)
+
+      it("reads and writes boolean and table keys", function()
+         local t, key = {}, {}
+         local w = T.wrap(t)
+         w[true] = "yes"
+         w[key] = "tbl"
+         assert.are.equal("yes", t[true])
+         assert.are.equal("tbl", w[key])
+      end)
+   end)
+
+   describe("string keys are methods", function()
+      it("w.<method> is the library function", function()
+         local w = T.wrap({})
+         assert.are.equal(T.map, w.map)
+         assert.are.equal(T.get, w.get)
+      end)
+
+      it("ismethod tells which names are methods", function()
+         assert.is_true(T.ismethod("map"))
+         assert.is_true(T.ismethod("unwrap"))
+         assert.is_true(T.ismethod("insert"))
+         assert.is_false(T.ismethod("name"))
+         assert.is_false(T.ismethod("odd"))       -- operator helpers are not methods
+         assert.is_false(T.ismethod("new"))       -- nor constructors
+         assert.is_false(T.ismethod("ismethod"))
+         assert.is_false(T.ismethod(1))
+         assert.is_false(T.ismethod(nil))
+      end)
+
+      it("writing a string key raises an error that points to :set", function()
+         local t = {}
+         local w = T.wrap(t)
+         assert.error_matches(function() w.name = "Ada" end, ":set%(")
+         assert.is_nil(t.name)
+      end)
+
+      it("w:set(k, v) stores a string key and returns the wrapper", function()
+         local t = {}
+         local w = T.wrap(t)
+         assert.is_true(rawequal(w:set("name", "Ada"), w))
+         assert.are.equal("Ada", t.name)
+      end)
+   end)
+
+   describe("unknown string keys", function()
+      -- warnings go through the print the library caches when it is loaded,
+      -- so the stub must be in place before the module is (re)loaded
+      local print_stub, lib
+
+      before_each(function()
+         print_stub = stub(_G, "print")
+         package.loaded.luatable = nil
+         lib = require "luatable"
+      end)
+
+      after_each(function()
+         lib.strict(false)
+         print_stub:revert()
+         package.loaded.luatable = nil
+         require "luatable"
+      end)
+
+      it("read as nil, never as a library function (known issue fixed)", function()
+         local w = lib.wrap({ name = "Ada" })
+         assert.is_nil(w.info)
+         assert.is_nil(w.sum)
+         assert.is_nil(w.name)       -- data is read with :get
+      end)
+
+      it("warn, naming the key and :get", function()
+         local w = lib.wrap({})
+         local _ = w.name
+         assert.stub(print_stub).was.called(1)
+         assert.stub(print_stub).was.called_with(match.matches("name"))
+         assert.stub(print_stub).was.called_with(match.matches(':get%("name"%)'))
+      end)
+
+      it("warn once per call site and key", function()
+         local w = lib.wrap({})
+         for _ = 1, 3 do local _ = w.name end       -- same site: one warning
+         assert.stub(print_stub).was.called(1)
+         local _ = w.name                           -- another line: one more
+         assert.stub(print_stub).was.called(2)
+         local _ = w.city                           -- another key
+         assert.stub(print_stub).was.called(3)
+      end)
+
+      it("the warning points at the caller's line", function()
+         local w = lib.wrap({})
+         local line = here(); local _ = w.name
+         assert.stub(print_stub).was.called_with(match.matches("wrapper_spec%.lua:" .. line))
+      end)
+
+      it("raise an error at the caller's line in strict mode", function()
+         local w = lib.wrap({})
+         lib.strict(true)
+         local line
+         local ok, err = pcall(function() line = here(); local _ = w.name end)
+         assert.is_false(ok)
+         assert.matches("wrapper_spec%.lua:" .. line .. ":", err)
+         assert.matches(':get%("name"%)', err)
+         assert.stub(print_stub).was_not.called()
+      end)
+
+      it("strict(false) goes back to warnings; strict returns the previous mode", function()
+         assert.is_false(lib.strict(true))
+         assert.is_true(lib.strict(false))
+         local w = lib.wrap({})
+         assert.is_nil(w.name)
+         assert.stub(print_stub).was.called(1)
+      end)
+
+      it("method names never warn", function()
+         local w = lib.wrap({})
+         local _ = w.map, w.unwrap, w.len
+         assert.stub(print_stub).was_not.called()
+      end)
+   end)
+
+   describe("length and iteration", function()
+      it("#w is the length of the table", function()
+         assert.are.equal(3, #T.wrap({ 1, 2, 3 }))
+      end)
+
+      it("len works on wrappers and plain tables", function()
+         assert.are.equal(2, T.wrap({ 1, 2 }):len())
+         assert.are.equal(2, T.len(T.wrap({ 1, 2 })))
+         assert.are.equal(2, T.len({ 1, 2 }))
+      end)
+
+      it("pairs / ipairs functions and methods iterate the data", function()
+         local w = T.wrap({ 10, 20, x = 30 })
+         local seen = {}
+         for k, v in w:pairs() do seen[k] = v end
+         assert.are.same({ 10, 20, x = 30 }, seen)
+
+         seen = {}
+         for k, v in T.pairs(w) do seen[k] = v end
+         assert.are.same({ 10, 20, x = 30 }, seen)
+
+         seen = {}
+         for i, v in w:ipairs() do seen[i] = v end
+         assert.are.same({ 10, 20 }, seen)
+
+         seen = {}
+         for i, v in T.ipairs({ 1, 2 }) do seen[i] = v end
+         assert.are.same({ 1, 2 }, seen)
+      end)
+
+      if LEN_ON_TABLES then
+         it("plain pairs / ipairs on a wrapper iterate the data (table wrapper)", function()
+            local w = T.wrap({ 10, 20, x = 30 })
+            assert.are.equal("table", type(w))
+            local seen = {}
+            for k, v in pairs(w) do seen[k] = v end
+            assert.are.same({ 10, 20, x = 30 }, seen)
+            seen = {}
+            for i, v in ipairs(w) do seen[i] = v end
+            assert.are.same({ 10, 20 }, seen)
+         end)
+      elseif newproxy then
+         it("plain pairs / ipairs on a wrapper fail loudly (userdata wrapper)", function()
+            local w = T.wrap({ 1 })
+            assert.are.equal("userdata", type(w))
+            assert.has_error(function() pairs(w) end)
+            assert.has_error(function() ipairs(w) end)
+         end)
+      end
+
+      if newproxy then
+         it("falls back to table wrappers when newproxy is missing", function()
+            local saved = newproxy
+            package.loaded.luatable = nil
+            _G.newproxy = nil
+            local ok, lib = pcall(require, "luatable")
+            _G.newproxy = saved
+            package.loaded.luatable = nil
+            require "luatable"
+            assert.is_true(ok, lib)
+
+            local w = lib.wrap({ 1, 2 })
+            assert.are.equal("table", type(w))
+            assert.is_true(lib.iswrapper(w))
+            assert.are.equal(2, w:len())
+            assert.are.equal(1, w[1])
+            assert.are.same({ 1, 2 }, lib.unwrap(w))
+         end)
+      end
+   end)
+
+   describe("standard table functions as methods", function()
+      it("insert / remove / concat / sort / unpack act on the data", function()
+         local t = { 3, 1, 2 }
+         local w = T.wrap(t)
+         w:insert(4)
+         assert.are.same({ 3, 1, 2, 4 }, t)
+         w:sort()
+         assert.are.same({ 1, 2, 3, 4 }, t)
+         assert.are.equal("1,2,3,4", w:concat(","))
+         assert.are.equal(4, w:remove())
+         assert.are.same({ 1, 2, 3 }, { w:unpack() })
+      end)
+   end)
+end)
