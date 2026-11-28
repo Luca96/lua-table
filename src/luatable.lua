@@ -99,7 +99,11 @@ end
 -----------------------------------------------------------------------------------------
 -- CLASS
 -----------------------------------------------------------------------------------------
-local table = table
+-- `table` in this file is the module, not Lua's global table library: the module
+-- falls back to the standard library (table.insert, table.concat, ...) through
+-- __index, and requiring it never modifies the global table
+local std = table
+local table = setmetatable({}, { __index = std })
 
 local function tostring_rec(t, tab, path)
 -- path holds the tables currently being rendered (t and its ancestors):
@@ -744,7 +748,7 @@ local function purify_rec(t, seen)
 
    -- numeric keys are compacted to 1..n in ascending key order
    -- (pairs order is unspecified, so it can't be used directly)
-   table.sort(nums)
+   sort(nums)
 
    for i = 1, #nums do
       local v = t[nums[i]]
@@ -1503,5 +1507,7 @@ mt.__sub = table.negation
 mt.__mul = table.intersect
 mt.__concat = table.merge
 -----------------------------------------------------------------------------------------
-return setmetatable(table, { __call = function(t, ...) return table.new(...) end })
+getmetatable(table).__call = function(_, ...) return table.new(...) end
+
+return table
 -----------------------------------------------------------------------------------------

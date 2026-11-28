@@ -1,6 +1,9 @@
 # Lua-Table Changelog
 
 ## Unreleased
+- **breaking:** `require "luatable"` returns its own module and no longer modifies Lua's global
+  `table` (no functions added, no `__call` metatable). The module falls back to the standard
+  library, so `local table = require "luatable"` still reaches `table.insert`, `table.concat`, ...
 
 ## (0.8.0) 20/11/2026:
 - first stable LuaRocks release (only the scm rock was published before): `luarocks install luatable`

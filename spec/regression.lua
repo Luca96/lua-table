@@ -143,6 +143,14 @@ do   -- info() prints through a cached print, so read its version from the sourc
 end
 
 -----------------------------------------------------------------------------------------
+section("module (the global table stays untouched)")
+-----------------------------------------------------------------------------------------
+check("require returns its own table",      rawequal(table, _G.table), false)
+check("_G.table.map is not set",            rawget(_G.table, "map"), nil)
+check("_G.table has no metatable",          getmetatable(_G.table), nil)
+check("std functions reachable via module", { table.insert == _G.table.insert, table.concat == _G.table.concat }, { true, true })
+
+-----------------------------------------------------------------------------------------
 section("constructors")
 -----------------------------------------------------------------------------------------
 check("table.new(1, 2, 3)",                table.new(1, 2, 3), { 1, 2, 3 })
