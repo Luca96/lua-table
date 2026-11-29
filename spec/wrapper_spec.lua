@@ -429,6 +429,42 @@ describe("wrapper core", function()
       end)
    end)
 
+   describe("standard table functions called on a wrapper", function()
+      -- deliberate table.* calls on wrappers: these tests document what each runtime does
+      -- with them (specs otherwise never call table.* on a wrapper)
+      local IS_52 = not IS_JIT and _VERSION == "Lua 5.2"
+      local METAMETHOD_TABLE_LIB = TABLE_BACKEND and not IS_JIT and not IS_52   -- 5.3+
+
+      local modern_name = "table.insert / table.concat / table.remove act on the data (Lua 5.3+)"
+      local bug_name = "table.insert(w, x) reaches the data on Lua 5.2"
+
+      if METAMETHOD_TABLE_LIB then
+         it(modern_name, function()
+            local t = { 1, 2 }
+            local w = T.wrap(t)
+            table.insert(w, 3)
+            assert.are.same({ 1, 2, 3 }, t)
+            assert.are.equal("1,2,3", table.concat(w, ","))
+            assert.are.equal(3, table.remove(w))
+            assert.are.same({ 1, 2 }, t)
+         end)
+      else
+         pending(modern_name)
+      end
+
+      -- known issue (README): 5.2's table.insert reads the length through __len but
+      -- writes with rawset, so x lands in the wrapper; no metamethod can intercept that
+      if IS_52 then
+         it(bug_name .. " #knownbug", function()
+            local t = { 1 }
+            table.insert(T.wrap(t), 2)
+            assert.are.same({ 1, 2 }, t)
+         end)
+      else
+         pending(bug_name .. " (only on Lua 5.2)")
+      end
+   end)
+
    describe("standard table functions as methods", function()
       it("insert / remove / concat / sort / unpack act on the data", function()
          local t = { 3, 1, 2 }

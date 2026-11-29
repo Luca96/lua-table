@@ -139,7 +139,9 @@ This section tracks what is still open. Update it when an item is fixed or a new
 ### Known issues
 - **Lua 5.2: `table.*` on a wrapper.** The 5.2 table library reads the length through
   `__len` but writes with raw access, so `table.insert(w, x)` stores `x` in the wrapper
-  instead of the data. Use `w:insert(x)` or `table.insert(w:unwrap(), x)`.
+  instead of the data. Use `w:insert(x)` or `table.insert(w:unwrap(), x)`. Can't be fixed
+  (no metamethod intercepts a raw write); tracked by a `#knownbug` test in
+  `spec/wrapper_spec.lua` that runs on 5.2 only.
 - **Lua 5.1 / LuaJIT without `newproxy`** (for example some sandboxes): wrappers fall back
   to tables, and `#w` is then `0`. Use `w:len()`.
 
