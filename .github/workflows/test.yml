@@ -2,7 +2,9 @@ name: test
 
 on:
   push:
+    branches: ["**"]   # tag pushes run this through release.yml instead
   pull_request:
+  workflow_call:       # reused by release.yml before publishing
 
 jobs:
   busted:

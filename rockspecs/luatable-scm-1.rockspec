@@ -3,34 +3,40 @@ package = "luatable"
 version = "scm-1"
 
 source = {
-	url = "git+https://github.com/Luca96/lua-table.git",
+   url = "git+https://github.com/Luca96/lua-table.git",
 }
 
 description = {
-	summary = "A library that give superpowers to lua tables",
-	detailed = [[
-		This library extends the common Lua table by adding iterators, operators and utility functions.
-    Visit https://github.com/Luca96/lua-table for more info.
-	]],
-	homepage = "https://github.com/Luca96/lua-table",
-	license = "MIT",
+   summary = "A library that gives superpowers to Lua tables",
+   detailed = [[
+      Table helpers for Lua: iterators (range, group, slide, keys, values, inverse),
+      functional helpers (map, reduce, accept, reject, flat, deepflat, flatmap, all, any),
+      set operations (union, negation, intersect, unique, keySet, valueSet), utilities
+      (max, min, avg, sample, shuffle, reverse, slice, find, clone, merge, purify, equal)
+      and wrappers that give a plain table methods and operator overloads (+ - * .. ==)
+      without touching it. Returns its own module; install() optionally extends the
+      global table. Works on Lua 5.1 - 5.4 and LuaJIT 2.1.
+   ]],
+   homepage = "https://github.com/Luca96/lua-table",
+   license = "MIT",
+   labels = { "datastructure", "utility", "functional" },
 }
 
 dependencies = {
-    "lua >= 5.1"
+   "lua >= 5.1",
 }
 
 test_dependencies = {
-    "busted",
+   "busted",
 }
 
 test = {
-    type = "busted",
+   type = "busted",
 }
 
 build = {
-    type = "builtin",
-    modules = {
-        luatable = "src/luatable.lua",
-    },
+   type = "builtin",
+   modules = {
+      luatable = "src/luatable.lua",
+   },
 }
