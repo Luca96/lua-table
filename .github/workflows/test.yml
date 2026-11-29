@@ -29,4 +29,8 @@ jobs:
       - name: Run the test suite
         run: |
           lua -v
+          lua -e "package.path = 'src/?.lua;' .. package.path; print('wrapper backend: ' .. type(require('luatable').wrap({})))"
           busted --exclude-tags=knownbug
+
+      - name: Run the regression script
+        run: lua spec/regression.lua

@@ -4,6 +4,8 @@
 
 ## (0.9.0) 28/11/2026:
 - table.info() reports version 0.9.0; new rockspec `luatable-0.9.0-1`
+- CI: also runs `spec/regression.lua` on every Lua version and prints the wrapper backend
+  (table or userdata) each job uses
 - **breaking:** `require "luatable"` returns its own module and no longer modifies Lua's global
   `table` (no functions added, no `__call` metatable). The module falls back to the standard
   library, so `local table = require "luatable"` still reaches `table.insert`, `table.concat`, ...
