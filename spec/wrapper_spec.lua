@@ -3,6 +3,12 @@ local h = require "helpers"
 
 -- true when this runtime honours __len on tables (5.2+, LuaJIT built with 5.2 compat)
 local LEN_ON_TABLES = #setmetatable({}, { __len = function() return 1 end }) == 1
+local IS_JIT = type(jit) == "table"
+
+-- the runtime's wrapper backends (see the wrappers section of src/luatable.lua)
+local TABLE_BACKEND    = LEN_ON_TABLES                    -- table wrapper, # works
+local USERDATA_BACKEND = not LEN_ON_TABLES and newproxy   -- newproxy userdata
+local FALLBACK_BACKEND = not LEN_ON_TABLES and newproxy   -- reachable by hiding newproxy
 
 -- line of the statement that calls here() (for error / warning positions)
 local function here()
@@ -10,6 +16,24 @@ local function here()
 end
 
 describe("wrapper core", function()
+
+   describe("backend", function()
+      it("matches the runtime", function()
+         local expected
+
+         if IS_JIT then
+            expected = LEN_ON_TABLES and "table" or "userdata"  -- a 5.2-compat build uses tables
+         elseif _VERSION == "Lua 5.1" then
+            expected = "userdata"
+         else
+            expected = "table"
+         end
+
+         local w = T.wrap({})
+         assert.are.equal(expected, type(w))
+         assert.is_true(T.iswrapper(w))
+      end)
+   end)
 
    describe("wrap / unwrap / iswrapper", function()
       it("wrap returns a wrapper around the table, without copying it", function()
@@ -219,8 +243,25 @@ describe("wrapper core", function()
          assert.are.same({ 1, 2 }, seen)
       end)
 
-      if LEN_ON_TABLES then
-         it("plain pairs / ipairs on a wrapper iterate the data (table wrapper)", function()
+      -- each backend-specific test is pending where it does not apply, so skips stay visible
+      local iterate_name = "plain pairs / ipairs on a wrapper iterate the data (table wrapper)"
+      local loud_name = "plain pairs / ipairs / table.insert on a wrapper fail loudly (userdata wrapper)"
+      local fallback_name = "falls back to table wrappers when newproxy is missing"
+
+      if not TABLE_BACKEND then
+         pending(iterate_name .. " (only where # honours __len: Lua 5.2+)")
+      end
+
+      if not USERDATA_BACKEND then
+         pending(loud_name .. " (only on Lua 5.1 / LuaJIT with newproxy)")
+      end
+
+      if not FALLBACK_BACKEND then
+         pending(fallback_name .. " (only on Lua 5.1 / LuaJIT with newproxy)")
+      end
+
+      if TABLE_BACKEND then
+         it(iterate_name, function()
             local w = T.wrap({ 10, 20, x = 30 })
             assert.are.equal("table", type(w))
             local seen = {}
@@ -230,17 +271,21 @@ describe("wrapper core", function()
             for i, v in ipairs(w) do seen[i] = v end
             assert.are.same({ 10, 20 }, seen)
          end)
-      elseif newproxy then
-         it("plain pairs / ipairs on a wrapper fail loudly (userdata wrapper)", function()
+      end
+
+      if USERDATA_BACKEND then
+         it(loud_name, function()
             local w = T.wrap({ 1 })
             assert.are.equal("userdata", type(w))
             assert.has_error(function() pairs(w) end)
             assert.has_error(function() ipairs(w) end)
+            -- deliberate table.* call on a wrapper: this test checks that it fails
+            assert.has_error(function() table.insert(w, 1) end)
          end)
       end
 
-      if newproxy then
-         it("falls back to table wrappers when newproxy is missing", function()
+      if FALLBACK_BACKEND then
+         it(fallback_name, function()
             local saved = newproxy
             package.loaded.luatable = nil
             _G.newproxy = nil
@@ -253,6 +298,7 @@ describe("wrapper core", function()
             local w = lib.wrap({ 1, 2 })
             assert.are.equal("table", type(w))
             assert.is_true(lib.iswrapper(w))
+            assert.are.equal(0, #w)         -- documented limitation: # ignores __len here
             assert.are.equal(2, w:len())
             assert.are.equal(1, w[1])
             assert.are.same({ 1, 2 }, lib.unwrap(w))
