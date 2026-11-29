@@ -1,0 +1,45 @@
+name: scm
+
+# Re-publishes the scm-1 rockspec (luarocks install --dev luatable) whenever it changes on master.
+# The scm rock always builds from git HEAD, so it only needs uploading when the rockspec itself changes.
+
+on:
+  push:
+    branches: [master]
+    paths: ["rockspecs/luatable-scm-1.rockspec"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scm-upload
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    name: upload scm-1
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: leafo/gh-actions-lua@v13
+        with:
+          luaVersion: "5.4"
+
+      - uses: leafo/gh-actions-luarocks@v6
+
+      - name: Lint and build the rockspec
+        run: |
+          luarocks lint rockspecs/luatable-scm-1.rockspec
+          luarocks make rockspecs/luatable-scm-1.rockspec
+
+      - name: Upload to LuaRocks
+        env:
+          LUAROCKS_API_KEY: ${{ secrets.LUAROCKS_API_KEY }}
+        run: |
+          # luarocks upload needs a JSON library
+          luarocks install dkjson
+          # --force replaces the existing scm-1; --skip-pack: no src.rock snapshot of HEAD
+          luarocks upload rockspecs/luatable-scm-1.rockspec --force --skip-pack --api-key="$LUAROCKS_API_KEY"

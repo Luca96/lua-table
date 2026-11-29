@@ -1,6 +1,6 @@
 local T = require "luatable"
 local h = require "helpers"
-local plain, is_enhanced, sorted = h.plain, h.is_enhanced, h.sorted
+local plain, is_plain, is_wrapper, sorted = h.plain, h.is_plain, h.is_wrapper, h.sorted
 
 describe("utility", function()
 
@@ -15,7 +15,7 @@ describe("utility", function()
 
       it("reports a version that has a release rockspec", function()
          local version = read("src/luatable.lua"):match("function table%.info%(%).-version: ([%d.]+)")
-         assert.are.equal("0.8.0", version)
+         assert.are.equal("0.9.0", version)
          local rockspec = read("rockspecs/luatable-" .. version .. "-1.rockspec")
          assert.are.equal(version .. "-1", rockspec:match('version = "([^"]+)"'))
          assert.are.equal("v" .. version, rockspec:match('tag = "([^"]+)"'))
@@ -184,7 +184,7 @@ describe("utility", function()
       it("returns a copy of the whole table by default", function()
          local r = T.slice(t)
          assert.is_false(rawequal(t, r))
-         assert.is_true(is_enhanced(r))
+         assert.is_true(is_plain(r))
          assert.are.same({ 1, 2, 3, 4, 5 }, plain(r))
       end)
 
@@ -226,10 +226,26 @@ describe("utility", function()
          assert.is_false(rawequal(src.x[2], copy.x[2]))
       end)
 
-      it("makes the copy and its nested tables enhanced", function()
+      it("copies a plain table into plain tables", function()
          local copy = T.clone({ x = {} })
-         assert.is_true(is_enhanced(copy))
-         assert.is_true(is_enhanced(copy.x))
+         assert.is_true(is_plain(copy))
+         assert.is_true(is_plain(copy.x))
+      end)
+
+      it("copies a wrapper into a wrapper of a plain deep copy", function()
+         local src = { x = {} }
+         local copy = T.wrap(src):clone()
+         assert.is_true(is_wrapper(copy))
+         assert.is_false(rawequal(T.unwrap(copy), src))
+         assert.is_true(is_plain(T.unwrap(copy).x))
+      end)
+
+      it("keeps nested wrappers as wrappers of copied data", function()
+         local inner = { 1 }
+         local copy = T.clone({ T.wrap(inner) })
+         assert.is_true(is_wrapper(copy[1]))
+         assert.is_false(rawequal(T.unwrap(copy[1]), inner))
+         assert.are.same({ { 1 } }, plain(copy))
       end)
 
       it("reproduces a cycle in the copy", function()
@@ -264,8 +280,9 @@ describe("utility", function()
          assert.are.same({ 3, 1, 2 }, plain(T.unique({ 3, 1, 3, 2, 1 })))
       end)
 
-      it("returns an enhanced table", function()
-         assert.is_true(is_enhanced(T.unique({})))
+      it("returns a plain table for plain input, a wrapper for a wrapper", function()
+         assert.is_true(is_plain(T.unique({})))
+         assert.is_true(is_wrapper(T.unique(T.wrap({}))))
       end)
    end)
 

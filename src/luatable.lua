@@ -26,6 +26,10 @@ SOFTWARE.
 --]]
 -----------------------------------------------------------------------------------------
 local setmetatable = setmetatable
+local getmetatable = getmetatable
+local rawget = rawget
+local newproxy = newproxy            -- Lua 5.1 / LuaJIT only
+local getinfo = debug and debug.getinfo
 local unpack = table.unpack or unpack
 local sort   = table.sort
 local tostring = tostring
@@ -99,7 +103,189 @@ end
 -----------------------------------------------------------------------------------------
 -- CLASS
 -----------------------------------------------------------------------------------------
-local table = table
+-- `table` in this file is the module, not Lua's global table library: the module
+-- falls back to the standard library (table.insert, table.concat, ...) through
+-- __index, and requiring it never modifies the global table
+local std = table
+local table = setmetatable({}, { __index = std })
+-----------------------------------------------------------------------------------------
+-- wrappers
+-----------------------------------------------------------------------------------------
+-- A wrapper holds a plain table (its data) and gives it the library's methods and
+-- operators; the data itself never gets a metatable. Indexing a wrapper with a string
+-- key looks up a method (data with string keys is read with :get and written with :set);
+-- any other key (numbers, booleans, tables) reads or writes the data.
+--
+-- Two representations, picked by what the runtime supports:
+--  * a table { [DATA] = data } when `#` honours __len on tables (Lua 5.2+);
+--  * a newproxy userdata on Lua 5.1 / LuaJIT, where `#` ignores __len on tables but
+--    not on userdata (so #w works, and pairs/ipairs/table.* on it fail loudly);
+--  * a table again when newproxy is missing (#w is then 0: use w:len()).
+local methods = {}       -- name -> function, filled at the end of the file
+local strict = false     -- unknown string keys: warn (false) or raise an error (true)
+local warned = {}        -- unknown-key warnings already printed, by call site and key
+
+local DATA = {}          -- private key of the data in table wrappers
+local LEN_ON_TABLES = #setmetatable({}, { __len = function() return 1 end }) == 1
+local proxy = not LEN_ON_TABLES and newproxy and newproxy(true) or nil
+local W = proxy and getmetatable(proxy) or {}
+
+local new_wrapper, data_of
+
+if proxy then
+   local store = setmetatable({}, { __mode = "k" })
+
+   new_wrapper = function(t)
+      local w = newproxy(proxy)   -- shares W with the prototype
+      store[w] = t
+      return w
+   end
+
+   data_of = function(w) return store[w] end
+else
+   new_wrapper = function(t) return setmetatable({ [DATA] = t }, W) end
+   data_of = function(w) return rawget(w, DATA) end
+end
+
+local function is_wrapper(x)
+   return rawequal(getmetatable(x), W)
+end
+
+local function unwrap(x)
+-- returns the data and true for a wrapper, x and false for anything else
+   if is_wrapper(x) then
+      return data_of(x), true
+   end
+
+   return x, false
+end
+
+local function out(result, wrapped)
+-- a function returns a wrapper when (one of) its table arguments was a wrapper
+   if wrapped then
+      return new_wrapper(result)
+   end
+
+   return result
+end
+
+local function unknown_key(k)
+-- called from __index: level 1 = this, 2 = __index, 3 = the code that indexed
+   if strict then
+      error(format("%s wrapper.%s: no such method (read data keys with :get(%q))",
+         err, k, k), 3)
+   end
+
+   local where = "?"
+
+   if getinfo then
+      local info = getinfo(3, "Sl")
+
+      if info then
+         where = format("%s:%d", info.short_src, info.currentline or 0)
+      end
+   end
+
+   local id = where .. "\0" .. k
+
+   if not warned[id] then
+      warned[id] = true
+      print(format("%s %s %s: wrapper.%s: no such method (read data keys with :get(%q))",
+         term, warn, where, k, k))
+   end
+end
+
+W.__index = function(w, k)
+   if type(k) ~= "string" then
+      return data_of(w)[k]
+   end
+
+   local m = methods[k]
+
+   if m == nil then
+      unknown_key(k)
+   end
+
+   return m
+end
+
+W.__newindex = function(w, k, v)
+   if type(k) == "string" then
+      error(format("%s wrapper.%s: string keys are not assigned directly (use :set(%q, value))",
+         err, k, k), 2)
+   end
+
+   data_of(w)[k] = v
+end
+
+W.__len    = function(w) return #data_of(w) end
+W.__pairs  = function(w) return pairs(data_of(w)) end
+W.__ipairs = function(w) return ipairs(data_of(w)) end
+
+function table.wrap(t)
+-- returns a wrapper around t (no copy); a wrapper is returned as it is
+   if is_wrapper(t) then
+      return t
+   end
+
+   assert_table("wrap", t)
+
+   return new_wrapper(t)
+end
+
+function table.unwrap(x)
+-- returns the table inside a wrapper; anything else is returned as it is
+   return (unwrap(x))
+end
+
+function table.iswrapper(x)
+   return is_wrapper(x)
+end
+
+function table.ismethod(name)
+-- true when w[name] is a method of wrappers
+   return type(name) == "string" and methods[name] ~= nil
+end
+
+function table.strict(on)
+-- strict mode: reading an unknown string key on a wrapper raises an error instead of
+-- printing a warning. Returns the previous mode.
+   local previous = strict
+   strict = on and true or false
+
+   return previous
+end
+
+function table.len(t)
+-- length of a table or of a wrapper's data (portable #, also on Lua 5.1 / LuaJIT)
+   local t = unwrap(t)
+   assert_table("len", t)
+
+   return #t
+end
+
+function table.pairs(t)
+   local t = unwrap(t)
+   assert_table("pairs", t)
+
+   return pairs(t)
+end
+
+function table.ipairs(t)
+   local t = unwrap(t)
+   assert_table("ipairs", t)
+
+   return ipairs(t)
+end
+
+function table.set(t, key, value)
+-- stores value at key (any key type); returns t
+   local data = unwrap(t)
+   assert_table("set", data)
+   data[key] = value
+
+   return t
+end
 
 local function tostring_rec(t, tab, path)
 -- path holds the tables currently being rendered (t and its ancestors):
@@ -110,6 +296,9 @@ local function tostring_rec(t, tab, path)
    local i = 2
 
    for k, v in pairs(t) do
+      -- a nested wrapper is rendered as its data
+      v = unwrap(v)
+
       -- userdata values are skipped; only advance i when a line is written,
       -- so the buffer never has holes (concat would fail on them)
       if type(v) == "table" then
@@ -130,22 +319,21 @@ local function tostring_rec(t, tab, path)
 end
 
 function table.tostring(t, tab)
--- returns a string representation of the given table
-   return tostring_rec(t, tab or "  ", {})
+-- returns a string representation of the given table (or wrapper)
+   return tostring_rec((unwrap(t)), tab or "  ", {})
 end
 
 function table.info()
 -- print library info
    print [[
    luatable [
-      version: 0.8.0,
+      version: 0.9.0,
       author: Luca Anzalone,
       github: https://github.com/Luca96/lua-table
    ]
    ]]
 end
 
-local mt = { __index = table, __tostring = table.tostring }
 -----------------------------------------------------------------------------------------
 -- operators (use these with map, reduce, each, ecc..)
 -----------------------------------------------------------------------------------------
@@ -248,6 +436,7 @@ end
 -----------------------------------------------------------------------------------------
 function table.iter(t)
 -- build an iterator through the given table
+   local t = unwrap(t)
    assert_table("iter", t)
 
    local i = 1
@@ -262,6 +451,7 @@ end
 
 function table.inverse(t)
 -- build an iterator that iterate in reversed order
+   local t = unwrap(t)
    assert_table("inverse", t)
 
    local i = #t
@@ -276,6 +466,7 @@ end
 
 function table.range(t, start, count, step)
 -- build a range iterator
+   local t = unwrap(t)
    assert_table ("range", t)
    
    start = start or 1
@@ -319,6 +510,7 @@ end
 function table.group(t, k)
 -- iterate through table by grouping values together (group size is k)
 -- in each iteration, the iterator will return a k-tuple
+   local t = unwrap(t)
    assert_table("group", t)
    assert_true ("group", "k must be > 0!", (type(k) == "number") and (k > 0))
 
@@ -340,6 +532,7 @@ end
 function table.slide(t, k)
 -- iterate through table like a sliding-window of size k
 -- in each iteration, the iterator will return a k-tuple
+   local t = unwrap(t)
    assert_table("slide", t)
    assert_true ("slide", "k must be > 0!", (type(k) == "number") and (k > 0))
     
@@ -365,10 +558,11 @@ end
 
 function table.eachi(t, func, ...)
 -- apply the given function to all the elements of the table
-   assert_table_func("eachi", t, func)
+   local data = unwrap(t)
+   assert_table_func("eachi", data, func)
 
-   for i = 1, #t do
-      func(t[i], ...)
+   for i = 1, #data do
+      func(data[i], ...)
    end
 
    return t
@@ -376,9 +570,10 @@ end
 
 function table.each(t, func, ...)
 -- apply the given function on all (key, value) pairs of table
-   assert_table_func("each", t, func)
+   local data = unwrap(t)
+   assert_table_func("each", data, func)
 
-   for k, v in pairs(t) do
+   for k, v in pairs(data) do
       func(k, v, ...)
    end
 
@@ -386,7 +581,8 @@ function table.each(t, func, ...)
 end
 
 function table.keys(t)
--- iterate over all table keys 
+-- iterate over all table keys
+   local t = unwrap(t)
    assert_table("keys", t)
 
    local keys = {}
@@ -409,6 +605,7 @@ end
 
 function table.values(t)
 -- iterate over all table values
+   local t = unwrap(t)
    assert_table("values", t)
 
    local values = {}
@@ -433,20 +630,22 @@ end
 -----------------------------------------------------------------------------------------
 function table.map(t, func, ...)
 -- returns a table which elements are the result of applying the transformation function
+   local t, wrapped = unwrap(t)
    assert_table_func("map", t, func)
 
-   local map = table()
+   local map = {}
 
    for i = 1, #t do
       map[i] = func(t[i], ...)
    end
 
-   return map
+   return out(map, wrapped)
 end
 
 function table.reduce(t, base, reduction, ...)
 -- reduce a table into a single value according to the reduction function, 
 -- base is the initial value of the reduction
+   local t = unwrap(t)
    assert_table_func("reduce", t, reduction)
 
    local value = base
@@ -460,10 +659,11 @@ end
 
 function table.accept(t, criteria, ...)
 -- accept elements that matches the criteria
+   local t, wrapped = unwrap(t)
    assert_table_func("accept", t, criteria)
 
    local k  = 1
-   local tb = table()
+   local tb = {}
 
    for i = 1, #t do
       local item = t[i]
@@ -474,15 +674,16 @@ function table.accept(t, criteria, ...)
       end
    end
 
-   return tb
+   return out(tb, wrapped)
 end
 
 function table.reject(t, criteria, ...)
 -- remove elements that matches the criteria
+   local t, wrapped = unwrap(t)
    assert_table_func("reject", t, criteria)
 
    local k  = 1
-   local tb = table()
+   local tb = {}
 
    for i = 1, #t do
       local item = t[i]
@@ -493,7 +694,7 @@ function table.reject(t, criteria, ...)
       end
    end
 
-   return tb
+   return out(tb, wrapped)
 end
 
 -- flat_into, seq_at and compare call each other, so they are declared up front
@@ -620,6 +821,8 @@ flat_into = function(emit, items, deep, path)
    path[items] = true
 
    local function add(v)
+      v = unwrap(v)   -- a nested wrapper is flattened as its data
+
       if type(v) == "table" then
          if not path[v] then
             flat_into(emit, v, deep, path)
@@ -677,36 +880,39 @@ end
 
 function table.flat(t)
 -- flattens a nested table (over int indices - use table.deepflat instead)
+   local t, wrapped = unwrap(t)
    assert_table("flat", t)
 
-   local result = table()
+   local result = {}
    flat_into(appender(result), t, false, {})
 
-   return result
+   return out(result, wrapped)
 end
 
 function table.deepflat(t)
 -- flattens a nested table over all key-value pairs: the array part first, then
 -- the other keys in sorted order (numbers, strings, booleans, tables by content,
 -- then other types by identity)
+   local t, wrapped = unwrap(t)
    assert_table("deepflat", t)
 
-   local result = table()
+   local result = {}
    flat_into(appender(result), t, true, {})
 
-   return result
+   return out(result, wrapped)
 end
 
 function table.flatmap(t, func, ...)
 -- every element returned by the transformation function is flattened and then added
 -- to the output table
+   local t, wrapped = unwrap(t)
    assert_table_func("flatmap", t, func)
 
-   local tb, k = table(), 1
+   local tb, k = {}, 1
    local flat  = table.flat
 
    for i = 1, #t do
-      local items = flat(func(t[i], ...))
+      local items = unwrap(flat(func(t[i], ...)))
 
       for j = 1, #items do
          tb[k] = items[j]
@@ -714,11 +920,25 @@ function table.flatmap(t, func, ...)
       end
    end
 
-   return tb
+   return out(tb, wrapped)
 end
 -----------------------------------------------------------------------------------------
 -- utility
 -----------------------------------------------------------------------------------------
+local function copy_value(v, rec, seen)
+-- copies a value met by a recursive copy (clone, purify): a table through rec, a
+-- wrapper as a new wrapper around the copy of its data, anything else as it is
+   if is_wrapper(v) then
+      return new_wrapper(rec(data_of(v), seen))
+   end
+
+   if type(v) == "table" then
+      return rec(v, seen)
+   end
+
+   return v
+end
+
 local function purify_rec(t, seen)
 -- seen maps each input table to its purified copy; registering the copy
 -- before recursing makes cycles (and shared references) map to the same copy
@@ -726,7 +946,7 @@ local function purify_rec(t, seen)
       return seen[t]
    end
 
-   local tb   = table()
+   local tb   = {}
    local nums = {}
    seen[t] = tb
 
@@ -734,26 +954,16 @@ local function purify_rec(t, seen)
       if type(k) == "number" then
          nums[#nums + 1] = k
       else
-         if type(v) == "table" then
-            v = purify_rec(v, seen)
-         end
-
-         tb[k] = v
+         tb[k] = copy_value(v, purify_rec, seen)
       end
    end
 
    -- numeric keys are compacted to 1..n in ascending key order
    -- (pairs order is unspecified, so it can't be used directly)
-   table.sort(nums)
+   sort(nums)
 
    for i = 1, #nums do
-      local v = t[nums[i]]
-
-      if type(v) == "table" then
-         v = purify_rec(v, seen)
-      end
-
-      tb[i] = v
+      tb[i] = copy_value(t[nums[i]], purify_rec, seen)
    end
 
    return tb
@@ -761,13 +971,15 @@ end
 
 function table.purify(t)
 -- recursively removes all nil values along all key-value pairs
+   local t, wrapped = unwrap(t)
    assert_table("purify", t)
 
-   return purify_rec(t, {})
+   return out(purify_rec(t, {}), wrapped)
 end
 
 function table.max(t, comparator)
 -- return the biggest value inside the table in base of a comparator function
+   local t = unwrap(t)
    comparator = comparator or table.gt
    assert_table_func("max", t, comparator)
 
@@ -786,6 +998,7 @@ end
 
 function table.min(t, comparator)
 -- return the smallest value inside the table in base of a comparator function
+   local t = unwrap(t)
    comparator = comparator or table.lt
    assert_table_func("min", t, comparator)
 
@@ -804,6 +1017,7 @@ end
 
 function table.avg(t)
 -- return the average value inside table
+   local t = unwrap(t)
    assert_table("avg", t)
 
    local avg = t[1]
@@ -822,6 +1036,7 @@ end
 
 function table.maximize(t, func, ...)
 -- return the value of the table that maximize the function value
+   local t = unwrap(t)
    assert_table_func("maximize", t, func)
 
    local max_val = t[1]
@@ -842,6 +1057,7 @@ end
 
 function table.minimize(t, func, ...)
 -- return the value of the table that minimize the function value
+   local t = unwrap(t)
    assert_table_func("minimize", t, func)
 
    local min_val = t[1]
@@ -862,6 +1078,7 @@ end
 
 function table.sample(t)
 -- returns a random element of the table
+   local t = unwrap(t)
    assert_table("sample", t)
 
    local size = #t
@@ -874,11 +1091,12 @@ end
 function table.shuffle(t)
 -- mix the values inside the given table (Fisher-Yates: every ordering is
 -- equally likely)
-   assert_table("shuffle", t)
+   local data = unwrap(t)
+   assert_table("shuffle", data)
 
-   for i = #t, 2, -1 do
+   for i = #data, 2, -1 do
       local k = random(i)
-      t[i], t[k] = t[k], t[i]
+      data[i], data[k] = data[k], data[i]
    end
 
    return t
@@ -886,14 +1104,15 @@ end
 
 function table.reverse(t)
 -- return a table which values are in opposite order
-   assert_table("reverse", t)
+   local data = unwrap(t)
+   assert_table("reverse", data)
 
-   local n = #t
+   local n = #data
    local m = floor(n * .5)
 
    for i = 1, m do
       local k = n - i + 1
-      t[i], t[k] = t[k], t[i]
+      data[i], data[k] = data[k], data[i]
    end
 
    return t
@@ -902,6 +1121,7 @@ end
 function table.slice(t, i, j)
 -- return a portion of the input table that ranges to i from j
 -- nil values are ignored
+   local t, wrapped = unwrap(t)
    assert_table("slice", t)
    local n = #t
    j = j or n
@@ -921,7 +1141,7 @@ function table.slice(t, i, j)
 
    warn_if("slice", i .. " > " .. j, i > j)
 
-   local part = table()
+   local part = {}
    local n = 1
 
    for k = i, j do
@@ -933,12 +1153,13 @@ function table.slice(t, i, j)
       end
    end
 
-   return part
+   return out(part, wrapped)
 end
 
 function table.find(t, value)
 -- find a value inside the given table, it returns the value's index
 -- of the first occurrence if finded otherwise it returns nil
+   local t = unwrap(t)
    assert_table("find", t)
 
    for i = 1, #t do
@@ -957,15 +1178,11 @@ local function clone_rec(t, seen)
       return seen[t]
    end
 
-   local copy = table()
+   local copy = {}
    seen[t] = copy
 
    for k, v in pairs(t) do
-      if type(v) == "table" then
-         v = clone_rec(v, seen)
-      end
-
-      copy[k] = v
+      copy[k] = copy_value(v, clone_rec, seen)
    end
 
    return copy
@@ -973,18 +1190,21 @@ end
 
 function table.clone(t)
 -- clone recursively each key-value pair of the input table
+   local t, wrapped = unwrap(t)
    assert_table("clone", t)
 
-   return clone_rec(t, {})
+   return out(clone_rec(t, {}), wrapped)
 end
 
 function table.merge(t1, t2)
 -- return a new table which values are taken by both t1 and t2
 -- it doesn't remove duplicates (use table.union instead)
+   local t1, w1 = unwrap(t1)
+   local t2, w2 = unwrap(t2)
    assert_table("merge", t1)
    assert_table("merge", t2)
 
-   local merged = table()
+   local merged = {}
    local k = 1
 
    for i = 1, #t1 do
@@ -997,14 +1217,15 @@ function table.merge(t1, t2)
       k = k + 1
    end
 
-   return merged
+   return out(merged, w1 or w2)
 end
 
 function table.unique(t)
 -- remove all duplicates in table (useful to create a table as a set)
+   local t, wrapped = unwrap(t)
    assert_table("unique", t)
 
-   local set = table()
+   local set = {}
    local tmp = {}
    local k = 1
 
@@ -1018,14 +1239,15 @@ function table.unique(t)
         end
     end
 
-    return set
+    return out(set, wrapped)
 end
 
 function table.keyList(t)
 -- return a list of keys of the given table
+   local t, wrapped = unwrap(t)
    assert_table("keyList", t)
 
-   local list = table()
+   local list = {}
    local i = 1
 
    for k, _ in pairs(t) do
@@ -1033,14 +1255,15 @@ function table.keyList(t)
       i = i + 1
    end
 
-   return list
+   return out(list, wrapped)
 end
 
 function table.valueList(t)
 -- return a list of values of the given table
+   local t, wrapped = unwrap(t)
    assert_table("valueList", t)
 
-   local list = table()
+   local list = {}
    local k = 1
 
    for _, v in pairs(t) do
@@ -1048,27 +1271,30 @@ function table.valueList(t)
       k = k + 1
    end
 
-   return list
+   return out(list, wrapped)
 end
 
 function table.valueSequence(t)
 -- return a sequence of values, instead of valueList it consider only 
 -- elements from index 1 to #table (values along keys are ignored)
+   local t, wrapped = unwrap(t)
    assert_table("valueSequence", t)
 
-   local seq = table()
+   local seq = {}
 
    for i = 1, #t do
         seq[i] = t[i]
    end
 
-   return seq
+   return out(seq, wrapped)
 end
 
 function table.equal(t1, t2, deep)
 -- check if t1 contains the same elements contained in t2, if deep is true
 -- the equality is spread among all key-value pairs (so not only to int indices)
    deep = deep or false
+   local t1 = unwrap(t1)
+   local t2 = unwrap(t2)
    assert_table("equal", t1)
    assert_table("equal", t2)
 
@@ -1093,6 +1319,7 @@ end
 
 function table.all(t, predicate)
 -- returns true if all elements of table t satisfy the given predicate
+   local t = unwrap(t)
    assert_table_func("all", t, predicate)
 
    for i = 1, #t do
@@ -1106,6 +1333,7 @@ end
 
 function table.allPairs(t, predicate)
 -- returns true if all key-pair elements of table t satisfy the given predicate
+   local t = unwrap(t)
    assert_table_func("allPairs", t, predicate)
 
    for _, v in pairs(t) do
@@ -1119,6 +1347,7 @@ end
 
 function table.any(t, predicate)
 -- returns true if at least an elements of table t satisfy the given predicate
+   local t = unwrap(t)
    assert_table_func("any", t, predicate)
 
    for i = 1, #t do
@@ -1132,6 +1361,7 @@ end
 
 function table.anyPairs(t, predicate)
 -- returns true if at least a key-pair of table t satisfy the given predicate
+   local t = unwrap(t)
    assert_table_func("anyPairs", t, predicate)
 
    for _, v in pairs(t) do
@@ -1147,10 +1377,12 @@ end
 -----------------------------------------------------------------------------------------
 function table.union(t1,  t2)
 -- return a new table that is the union of t1 and t2
+   local t1, w1 = unwrap(t1)
+   local t2, w2 = unwrap(t2)
    assert_table("union", t1)
    assert_table("union", t2)
 
-   local tb = table()
+   local tb = {}
    local k  = 1 
 
    for i = 1, #t1 do
@@ -1163,15 +1395,17 @@ function table.union(t1,  t2)
       k = k + 1
    end
 
-   return tb:unique() 
+   return out(table.unique(tb), w1 or w2)
 end
 
 function table.negation(t1, t2)
 -- return a new table which values are in t1 but not in t2
+   local t1, w1 = unwrap(t1)
+   local t2, w2 = unwrap(t2)
    assert_table("negation", t1)
    assert_table("negation", t2)
 
-   local diff = table()
+   local diff = {}
    local keys = {}
    local size = #t1
    local k = 1
@@ -1188,18 +1422,20 @@ function table.negation(t1, t2)
          k = k + 1
       end
    end
-    
-   return diff
+
+   return out(diff, w1 or w2)
 end
 
 function table.intersect(t1, t2)
 -- return a new table which values are both in t1 and t2
+   local t1, w1 = unwrap(t1)
+   local t2, w2 = unwrap(t2)
    assert_table("intersect", t1)
    assert_table("intersect", t2)
 
    local set = {}
    local len = #t1
-   local t = table()
+   local t = {}
    local k = 1
 
    for _, v in ipairs(t2) do
@@ -1215,33 +1451,35 @@ function table.intersect(t1, t2)
       end
    end
 
-   return t
+   return out(t, w1 or w2)
 end
 
 function table.keySet(t)
 -- return a set of keys of the given table
+   local t, wrapped = unwrap(t)
    assert_table("keySet", t)
 
-   local set = table()
+   local set = {}
 
    for k, _ in pairs(t) do
       set[k] = true
    end
 
-   return set
+   return out(set, wrapped)
 end
 
 function table.valueSet(t)
 -- return a set of values of the given table
+   local t, wrapped = unwrap(t)
    assert_table("valueSet", t)
 
-   local set = table()
+   local set = {}
 
    for _, v in pairs(t) do
       set[v] = true
    end
 
-   return set
+   return out(set, wrapped)
 end
 -----------------------------------------------------------------------------------------
 -- table operators (no table check on self!)
@@ -1252,6 +1490,7 @@ function table:at(index, default)
 -- 'at' works with integer indices, use get for other key-values (as index).
 -- optionally you can specify a default-value that is returned in case
 -- table[index] is nil.
+   local self = unwrap(self)
    assert_number("at", index)
 
    -- negative index counts from the end
@@ -1272,8 +1511,8 @@ end
 function table:get(key, default)
 -- returns the element at the given key, if element is nil it returns an
 -- optional default value.
--- rawget: library functions reachable through __index are not stored values
-   local v = rawget(self, key)
+-- rawget: only stored values count, never what a metatable's __index provides
+   local v = rawget((unwrap(self)), key)
 
    if v == nil then
       return default
@@ -1284,11 +1523,12 @@ end
 
 function table:append(...)
 -- insert one or more elements at the end of the table
-   local len = #self
+   local data = unwrap(self)
+   local len = #data
    local elements = { ... }
 
    for i = 1, #elements do
-      self[len + i] = elements[i]
+      data[len + i] = elements[i]
    end
 
    return self
@@ -1296,10 +1536,11 @@ end
 
 function table:push(...)
 -- insert one or more elements at the begin of the table
+   local data = unwrap(self)
    local elements = { ... }
 
    for i = #elements, 1, -1 do
-      insert(self, 1, elements[i])
+      insert(data, 1, elements[i])
    end
 
    return self
@@ -1307,35 +1548,41 @@ end
 
 function table:pop()
 -- remove and return the last element into the table
-   return remove(self, #self)
+   local data = unwrap(self)
+
+   return remove(data, #data)
 end
 
 function table:head()
 -- remove and return the first element into the table
-   return remove(self, 1)
+   return remove((unwrap(self)), 1)
 end
 
 function table:last()
 -- return the last element into the table
-   return self[#self]
+   local data = unwrap(self)
+
+   return data[#data]
 end
 
 function table:first()
 -- return the first value into the table
-   return self[1]
+   return (unwrap(self))[1]
 end
 
 function table:clear(remove_pairs)
 -- empties the given table, if remove_pairs is true: all key-val pairs will be removed
+   local data = unwrap(self)
+
    if remove_pairs == true then
-      -- 
-      for k, v in pairs(self) do
-         self[k] = nil
+      --
+      for k, v in pairs(data) do
+         data[k] = nil
       end
    else
       --
-      for i = 1, #self do
-         self[i] = nil
+      for i = 1, #data do
+         data[i] = nil
       end
    end
 
@@ -1348,18 +1595,19 @@ function table:has(value)
 end
 
 function table:haskey(key)
--- returns true if self[key] is not nil (library functions don't count)
-   return rawget(self, key) ~= nil
+-- returns true if a value is stored at key (library functions don't count)
+   return rawget((unwrap(self)), key) ~= nil
 end
 
 function table:empty()
 -- check if the table has 0 elements, it not consider key pairs.
-   return #self == 0
+   return #(unwrap(self)) == 0
 end
 
 function table:lshift(pos)
 -- left shift the content of the table of 'pos' positions. It returns the 
 -- shifted elements that are below the first index of the table.
+   local self = unwrap(self)
    pos = pos or 0
    assert_true("lshift", "<pos> must be a number >= 0!", type(pos) == "number" and pos >= 0)
 
@@ -1374,7 +1622,8 @@ function table:lshift(pos)
 end
 
 function table:rshift(pos)
--- remove and returns all the elements of the table that are above #self - pos. 
+-- remove and returns all the elements of the table that are above #self - pos.
+   local self = unwrap(self)
    pos = pos or 0
    assert_true("rshift", "<pos> must be a number >= 0!", type(pos) == "number" and pos >= 0)
 
@@ -1408,31 +1657,37 @@ end
 -- constructors:
 -----------------------------------------------------------------------------------------
 function table.new(...)
--- creates an enhanched table
+-- creates a wrapper: around the given table when it is the only argument (no copy;
+-- a wrapper is returned as it is), otherwise around a new table of the arguments
    local t = { ... }
+
+   if #t == 1 and is_wrapper(t[1]) then
+      return t[1]
+   end
 
    if #t == 1 and type(t[1]) == "table" then
       -- the table is created from an old one
       t = t[1]
    end
 
-   return setmetatable(t, mt)
+   return new_wrapper(t)
 end
 
 function table.of(...)
--- creates an enhanched table whose elements are exactly the given arguments.
+-- creates a wrapper whose elements are exactly the given arguments.
 -- Unlike table.new, a single table argument becomes the only element
--- (table.of(t) is { t }), and its own metatable is left alone.
-   return setmetatable({ ... }, mt)
+-- (table.of(t) is { t }).
+   return new_wrapper({ ... })
 end
 
 function table.init(size, def, ...)
--- fill the enhanched table with a custom init value or function.
+-- fill a new wrapper with a custom init value or function.
 -- a function is called as def(i, ...) for each slot; a table is deep-copied
--- into each slot (copies are enhanced tables), so slots never share it
+-- into each slot (copies are plain tables), so slots never share it
    assert_number("init", size)
 
-   local t = table()
+   local t = {}
+   def = unwrap(def)
 
    if type(def) == "function" then
       --
@@ -1449,59 +1704,124 @@ function table.init(size, def, ...)
       for i = 1, size do
          t[i] = def
       end
-   end 
+   end
 
-   return t
+   return new_wrapper(t)
 end
 
 function table.zeros(size)
--- fill the enhanched table with zeros
+-- a new wrapper of size zeros
    assert_number("zeros", size)
 
-   local t = table()
+   local t = {}
 
    for i = 1, size do
       t[i] = 0
    end
 
-   return t
+   return new_wrapper(t)
 end
 
 function table.ones(size)
--- fill the enhanched table with ones
+-- a new wrapper of size ones
    assert_number("ones", size)
 
-   local t = table()
+   local t = {}
 
    for i = 1, size do
       t[i] = 1
    end
 
-   return t
+   return new_wrapper(t)
 end
 
 function table.ofChars(string)
--- create a enhanched table from the given string, which will contains 
--- every single character of the input string
+-- a new wrapper of the characters of the given string
    assert_true("ofChars", "require a valid string!", type(string) == "string")
 
-   local t = table()
+   local t = {}
    local n = string:len()
 
    for i = 1, n do
       t[i] = string:sub(i, i)
    end
 
-   return t
+   return new_wrapper(t)
 end
 -----------------------------------------------------------------------------------------
--- operator overload
+-- operator overloads and printing (on wrappers)
 -----------------------------------------------------------------------------------------
-mt.__eq  = table.equal
-mt.__add = table.union
-mt.__sub = table.negation
-mt.__mul = table.intersect
-mt.__concat = table.merge
+W.__tostring = table.tostring
+W.__eq  = table.equal
+W.__add = table.union
+W.__sub = table.negation
+W.__mul = table.intersect
+W.__concat = table.merge
 -----------------------------------------------------------------------------------------
-return setmetatable(table, { __call = function(t, ...) return table.new(...) end })
+-----------------------------------------------------------------------------------------
+-- wrapper methods: the library functions that take the table as first argument (the
+-- same function objects, so argument errors still point at the caller) and the
+-- standard table functions, applied to the data
+-----------------------------------------------------------------------------------------
+for _, name in ipairs {
+   "tostring", "iter", "inverse", "range", "group", "slide", "eachi", "each", "keys",
+   "values", "map", "reduce", "accept", "reject", "flat", "deepflat", "flatmap", "purify",
+   "max", "min", "avg", "maximize", "minimize", "sample", "shuffle", "reverse", "slice",
+   "find", "clone", "merge", "unique", "keyList", "valueList", "valueSequence", "equal",
+   "all", "allPairs", "any", "anyPairs", "union", "negation", "intersect", "keySet",
+   "valueSet", "at", "get", "append", "push", "pop", "head", "last", "first", "clear",
+   "has", "haskey", "empty", "lshift", "rshift", "shift",
+   "unwrap", "len", "pairs", "ipairs", "set",
+} do
+   methods[name] = table[name]
+end
+
+for _, name in ipairs { "insert", "remove", "concat", "sort", "unpack", "move" } do
+   local f = name == "unpack" and unpack or std[name]
+
+   if f then
+      methods[name] = function(self, ...) return f(data_of(self), ...) end
+   end
+end
+-----------------------------------------------------------------------------------------
+-- install: opt-in extension of Lua's global table
+-----------------------------------------------------------------------------------------
+local function call_new(_, ...)
+-- table{...} / table(...) as a constructor
+   return table.new(...)
+end
+
+function table.install()
+-- copies the library functions into Lua's global table and makes it callable like the
+-- module. A name the global table already has is never overwritten: it is skipped
+-- with a warning (and so is an existing metatable). Calling it again changes nothing.
+-- Returns the module.
+   for name, f in pairs(table) do
+      if name ~= "install" then
+         local current = rawget(std, name)
+
+         if current == nil then
+            std[name] = f
+         else
+            warn_if("install", format("skipped '%s': the global table already has it", name),
+               not rawequal(current, f))
+         end
+      end
+   end
+
+   local mt = getmetatable(std)
+
+   if mt == nil then
+      setmetatable(std, { __call = call_new })
+   else
+      warn_if("install", "the global table already has a metatable: table{...} is not installed",
+         not (type(mt) == "table" and mt.__call == call_new))
+   end
+
+   return table
+end
+-----------------------------------------------------------------------------------------
+getmetatable(table).__call = call_new
+
+return table
 -----------------------------------------------------------------------------------------

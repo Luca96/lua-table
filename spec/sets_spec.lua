@@ -1,6 +1,6 @@
 local T = require "luatable"
 local h = require "helpers"
-local plain, is_enhanced = h.plain, h.is_enhanced
+local plain, is_plain, is_wrapper = h.plain, h.is_plain, h.is_wrapper
 
 describe("set utils", function()
 
@@ -13,8 +13,10 @@ describe("set utils", function()
          assert.are.same({ 1, 2 }, plain(T.union({ 1, 1 }, { 2, 2 })))
       end)
 
-      it("returns an enhanced table", function()
-         assert.is_true(is_enhanced(T.union({}, {})))
+      it("returns a plain table for plain input, a wrapper if either side is one", function()
+         assert.is_true(is_plain(T.union({}, {})))
+         assert.is_true(is_wrapper(T.union(T.wrap({}), {})))
+         assert.is_true(is_wrapper(T.union({}, T.wrap({}))))
       end)
    end)
 
@@ -55,9 +57,24 @@ describe("set utils", function()
          assert.are.same({ a = true, b = true }, plain(T.valueSet({ "a", "a", x = "b" })))
       end)
 
-      it("return enhanced tables", function()
-         assert.is_true(is_enhanced(T.keySet({})))
-         assert.is_true(is_enhanced(T.valueSet({})))
+      it("return plain tables for plain input, wrappers for wrappers", function()
+         assert.is_true(is_plain(T.keySet({})))
+         assert.is_true(is_plain(T.valueSet({})))
+         assert.is_true(is_wrapper(T.keySet(T.wrap({}))))
+         assert.is_true(is_wrapper(T.valueSet(T.wrap({}))))
+      end)
+
+      it("a plain set has no library functions as members (known issue fixed)", function()
+         local s = T.valueSet({ "apple" })
+         assert.is_true(s.apple)
+         assert.is_nil(s.map)
+         assert.is_nil(s["sort"])
+      end)
+
+      it("a wrapped set answers membership with :haskey", function()
+         local s = T.wrap({ "apple" }):valueSet()
+         assert.is_true(s:haskey("apple"))
+         assert.is_false(s:haskey("map"))
       end)
    end)
 end)

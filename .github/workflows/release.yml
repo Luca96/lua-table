@@ -1,0 +1,69 @@
+name: release
+
+# Pushing a vX.Y.Z tag runs the full test matrix, uploads the matching rockspec (and its src.rock)
+# to LuaRocks and creates a GitHub Release with the changelog section as notes.
+# Check a release locally first with: bash .github/scripts/release-meta.sh vX.Y.Z
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  publish:
+    name: publish ${{ github.ref_name }}
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: leafo/gh-actions-lua@v13
+        with:
+          luaVersion: "5.4"
+
+      - uses: leafo/gh-actions-luarocks@v6
+
+      - name: Check release metadata
+        run: bash .github/scripts/release-meta.sh "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+
+      - name: Upload to LuaRocks
+        env:
+          LUAROCKS_API_KEY: ${{ secrets.LUAROCKS_API_KEY }}
+        run: |
+          # luarocks upload needs a JSON library
+          luarocks install dkjson
+          if luarocks search --porcelain luatable "$ROCK_VERSION" \
+               | awk -F '\t' -v v="$ROCK_VERSION" '$1 == "luatable" && $2 == v { found = 1 } END { exit !found }'
+          then
+            # already published (a re-run): only rebuild the src.rock for the GitHub Release
+            echo "luatable $ROCK_VERSION is already on LuaRocks, skipping the upload"
+            luarocks pack "$ROCKSPEC"
+          else
+            luarocks upload "$ROCKSPEC" --api-key="$LUAROCKS_API_KEY"
+          fi
+          ls -l "luatable-$ROCK_VERSION.src.rock"
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=("$ROCKSPEC" "luatable-$ROCK_VERSION.src.rock")
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME already exists, refreshing its assets"
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+              --verify-tag --title "luatable $VERSION" --notes-file notes.md
+          fi

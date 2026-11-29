@@ -1,6 +1,6 @@
 local T = require "luatable"
 local h = require "helpers"
-local plain, is_enhanced = h.plain, h.is_enhanced
+local plain, is_plain, is_wrapper = h.plain, h.is_plain, h.is_wrapper
 
 describe("functional utils", function()
 
@@ -13,12 +13,16 @@ describe("functional utils", function()
          assert.are.same({ 1, 8, 27 }, plain(T.map({ 1, 2, 3 }, T.pow, 3)))
       end)
 
-      it("returns a new enhanced table and leaves the input alone", function()
+      it("returns a new plain table and leaves the input alone", function()
          local t = { 1, 2 }
          local r = T.map(t, T.double)
          assert.is_false(rawequal(t, r))
-         assert.is_true(is_enhanced(r))
+         assert.is_true(is_plain(r))
          assert.are.same({ 1, 2 }, t)
+      end)
+
+      it("returns a wrapper for a wrapper", function()
+         assert.is_true(is_wrapper(T.map(T.wrap({ 1 }), T.double)))
       end)
 
       it("ignores hash keys", function()
@@ -63,9 +67,11 @@ describe("functional utils", function()
          assert.are.same({ 1, -2, -4 }, plain(T.reject(t, T.gt, 2)))
       end)
 
-      it("return enhanced tables", function()
-         assert.is_true(is_enhanced(T.accept(t, T.positive)))
-         assert.is_true(is_enhanced(T.reject(t, T.positive)))
+      it("return plain tables for plain input, wrappers for wrappers", function()
+         assert.is_true(is_plain(T.accept(t, T.positive)))
+         assert.is_true(is_plain(T.reject(t, T.positive)))
+         assert.is_true(is_wrapper(T.accept(T.wrap(t), T.positive)))
+         assert.is_true(is_wrapper(T.reject(T.wrap(t), T.positive)))
       end)
    end)
 
@@ -113,8 +119,9 @@ describe("functional utils", function()
          assert.are.same({ 1, 2, 3, 4 }, h.sorted(r))
       end)
 
-      it("returns an enhanced table", function()
-         assert.is_true(is_enhanced(T.deepflat({ 1 })))
+      it("returns a plain table for plain input, a wrapper for a wrapper", function()
+         assert.is_true(is_plain(T.deepflat({ 1 })))
+         assert.is_true(is_wrapper(T.deepflat(T.wrap({ 1 }))))
       end)
 
       it("skips a reference back to the table under a hash key", function()

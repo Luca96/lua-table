@@ -10,10 +10,12 @@ local function pack(...)
    return { n = select("#", ...), ... }
 end
 
--- Recursive copy with every metatable dropped.
--- Enhanced tables carry __eq = table.equal (a flattening compare), and luassert's
--- `same`/`equal` honour __eq, so structural assertions must compare plain copies.
+-- Recursive copy with every wrapper replaced by (a copy of) its data and every
+-- metatable dropped. Wrappers carry __eq = table.equal (a flattening compare) and
+-- may be userdata, so structural assertions must compare plain copies.
 function helpers.plain(v, seen)
+   v = T.unwrap(v)
+
    if type(v) ~= "table" then
       return v
    end
@@ -62,9 +64,14 @@ function helpers.collect1(iter, limit)
    return out
 end
 
--- True when t has the library's enhanced-table metatable (so it supports t:method()).
-function helpers.is_enhanced(t)
-   return type(t) == "table" and rawequal(getmetatable(t), getmetatable(T.new()))
+-- True when x is a wrapper (so it supports x:method()).
+function helpers.is_wrapper(x)
+   return T.iswrapper(x)
+end
+
+-- True when t is a table without a metatable (and so not a wrapper).
+function helpers.is_plain(t)
+   return type(t) == "table" and getmetatable(t) == nil
 end
 
 -- Wrap a luassert spy in a real function: spies are callable tables, and the

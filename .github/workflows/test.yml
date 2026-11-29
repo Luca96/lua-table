@@ -2,7 +2,9 @@ name: test
 
 on:
   push:
+    branches: ["**"]   # tag pushes run this through release.yml instead
   pull_request:
+  workflow_call:       # reused by release.yml before publishing
 
 jobs:
   busted:
@@ -29,4 +31,8 @@ jobs:
       - name: Run the test suite
         run: |
           lua -v
+          lua -e "package.path = 'src/?.lua;' .. package.path; print('wrapper backend: ' .. type(require('luatable').wrap({})))"
           busted --exclude-tags=knownbug
+
+      - name: Run the regression script
+        run: lua spec/regression.lua
